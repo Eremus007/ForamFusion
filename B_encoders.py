@@ -4,13 +4,7 @@ import torch
 import torch.nn as nn
 from torchvision.models import ResNet50_Weights, resnet50
 from transformers import AutoModel, AutoTokenizer
-
-def normalize_dna_sequence(sequence: str) -> str:
-    """Normalize a sequence body; do not pass FASTA headers."""
-    sequence = "".join(sequence.split()).upper().replace("U", "T")                      # remove empty space, ensure all characters are uppercase and ensure input RNA sequences are read as DNA. 
-    # Keep the input alphabet compatible with BarcodeBERT.
-    return "".join(base if base in "ACGT" else "N" for base in sequence)            
-
+from A_data import normalize_dna_sequence
 
 class ResNet50Encoder(nn.Module):
     """ImageNet-pretrained ResNet-50 returning its 2048-D pooled features."""

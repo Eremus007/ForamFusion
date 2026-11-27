@@ -7,7 +7,7 @@ from pathlib import Path
 
 import torch
 
-from Run_classification_train import build_model, make_loader
+from Archive.Run_classification_train import build_model, make_loader
 
 
 @torch.inference_mode()                                                                         # Disable gradient tracking (since we are evaluation and gradients are not updated.)

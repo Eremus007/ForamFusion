@@ -18,6 +18,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from collections import OrderedDict
 
+from A_data import PairedSpecimenDataset, make_loader
 from B_encoders import (
     BarcodeBERTEncoder,
     ResNet50Encoder,
@@ -35,61 +36,6 @@ from D_loss import (
     kimura_distance
     )
 from E_visualisation import show_curve
-
-class PairedSpecimenDataset(Dataset):
-    """Takes Manifest CSV and turns it into paired training examples."""
-    """One CSV row per specimen with a matched image and DNA sequence."""
-
-    CHECK_IF_EXIST = {"processid", "sampleid", "species", "dna_barcode"}
-
-    def __init__(self, manifest_path: str | Path, image_transform, dna_tokenizer, species_to_ids: dict[str, int]):
-        self.manifest_path = Path(manifest_path).resolve()                                                  # Resolve CSV path into an absolute path.
-        with self.manifest_path.open("r", newline="", encoding="utf-8-sig") as file:                           # Open/Read CSV
-            reader = csv.DictReader(file)                                                                      # Turns each row of the CSV into a python dictionary.
-            missing = self.CHECK_IF_EXIST - set(reader.fieldnames or [])                                   # Check missing columns.
-            if missing:
-                raise ValueError(f"Manifest is missing columns: {sorted(missing)}")
-            self.rows = list(reader)
-
-        if not self.rows:
-            raise ValueError(f"No samples found in {self.manifest_path}")
-
-        sample_ids = [row["sampleid"] for row in self.rows]                                                # Creates a list of sample IDs
-        if len(set(sample_ids)) != len(sample_ids):                                                         # Check for and remove duplicates
-            raise ValueError(
-                "Ensure one row per unique sample_id"
-            )
-
-        self.image_transform = image_transform                                                              # Stores the image preprocessing function in the dataset object.
-        self.dna_tokenizer = dna_tokenizer                                                                  # Stores the BarcodeBERT tokenizer in the dataset object.
-        self.species_to_ids = species_to_ids
-
-    def __len__(self):
-        return len(self.rows)                                                                               # Returns the number of CSV rows and thus the amount of sample pairs. 
-
-    def __getitem__(self, index):                                                                           # Given an index, how do I retrieve one sample example?
-        row = self.rows[index]  
-        image_path = Path("./images/"+ row["processid"] + ".jpg")
-        if not image_path.is_absolute():
-            image_path = self.manifest_path.parent / image_path                                             # Turn absolute paths relative.
-
-        with Image.open(image_path) as image:                                                               # Open the image using Pillow.
-            image = self.image_transform(image.convert("RGB"))                                              # Ensure the image has three color channels then does the preprocessing for the image encoder.
-
-        sequence = normalize_dna_sequence(row["dna_barcode"])                                               # Takes the barcode sequence from the csv and runs it through the normalization function. 
-        if not sequence:
-            raise ValueError(f"Empty DNA sequence for sample {row['sampleid']}")                            # Checks whether the sequence is empty after preprocessing. 
-        encoded = self.dna_tokenizer(                                                                       # Passes the sequence into the BarcodeBERT tokenizer.
-            sequence,
-            padding=True,                                                                                   # Pads sequences when nessesary so they are all the same length. 
-            return_tensors="pt",
-        )
-        input_ids = torch.as_tensor(encoded["input_ids"]).reshape(-1).long()                                # Returns the token IDs after flattening it to a single list in 64-bit integer tensor format. 
-        attention_mask = torch.as_tensor(encoded["attention_mask"]).reshape(-1).long()                      # Does something similar for the attention mask as above.
-        species = row["species"].strip()
-        label = torch.tensor(self.species_to_ids[species], dtype=torch.long)
-
-        return image, input_ids, attention_mask, label, sequence, row["sampleid"]                                     # Returns everything needed from the requested sample. 
 
 
 class DistanceCache:
@@ -181,37 +127,6 @@ def build_model(dna_model_name: str, shared_dim: int, hidden_dim: int):
         "distance": distance,
     })
 
-
-def make_loader( 
-        manifest_path: str | Path,                                                          
-        model: nn.ModuleDict,
-        batch_size: int,
-        shuffle: bool,
-        species_to_ids: dict,
-        num_workers: int = 0,
-    ) -> DataLoader:
-    """
-    Wraps the dataset object in a PyTorch dataloader object.
-    """
-
-    alignment = model["alignment"]                                                                          
-    dataset = PairedSpecimenDataset(
-        manifest_path,
-        alignment.image_encoder.preprocess,                                                                 # Get the encoders from the alignment model component.
-        alignment.dna_encoder.tokenizer,
-        species_to_ids,
-    )
-
-    return DataLoader(                                                                                      # Return dataloader object.
-        dataset,                                                                             
-        batch_size=batch_size,                                                                              # How many image/dna pair samples per batch. 
-        shuffle=shuffle,                                                                                    # Shuffle the dataset during each epoch, leads to more stable training. 
-        num_workers=num_workers,                                                                            # How many subprocesses we have to load data.
-        pin_memory=torch.cuda.is_available(),                                                               # If Cuda is available, enables pinned memory.
-        drop_last=False,                                                                                    # Final batch is kept even if it is smaller than the requested batch size.
-    )
-
-
 def calculate_distance_for_pair(seq_a: str, seq_b: str, distance : str = "kimura") -> float | None:
     """
     Calculate one pair's distance, but return None if the pair is invalid.
@@ -255,7 +170,7 @@ def train_alignment_one_epoch(alignment, loader, optimizer, device, temperature)
     return total_loss / steps                                                                        # Return average loss over all batches. 
 
 
-def train_distance_one_epoch(model, loader, optimizer, device, distance_cache, freeze_alignment=True):
+def train_distance_one_epoch(model, loader, optimizer, device, distance_cache, modality, freeze_alignment=True):
     """one complete pass through the training dataset.."""
     model.train()
 
@@ -306,7 +221,14 @@ def train_distance_one_epoch(model, loader, optimizer, device, distance_cache, f
         query_ids = torch.tensor(valid_queries, device=device)
         target_ids = torch.tensor(valid_targets, device=device)
 
-        predicted_distances = model["distance"](fused[query_ids], fused[target_ids]) 
+        if modality == "dna":
+            predicted_distances = model["distance"](dna_z[query_ids], dna_z[target_ids])
+            print("Selected: DNA-Only") 
+        elif modality == "image":
+            predicted_distances = model["distance"](image_z[query_ids], image_z[target_ids]) 
+            print("Selected: Image-Only")
+        else:                                                                                       # In any other case, do multimodal
+            predicted_distances = model["distance"](fused[query_ids], fused[target_ids]) 
 
         distance_targets = torch.tensor(
             target_values,
@@ -341,11 +263,12 @@ def main():
     ### python run_distance_prediction_train.py --train-csv ./data/train_manifest.csv --output ./distance.pt --train-alignment
     parser = argparse.ArgumentParser()                                                                      # Arguments coming from the command line.
     parser.add_argument("--train-csv", required=True)
+    parser.add_argument("--modality", type=str, default="multimodal") # {dna, image, multimodal}
     parser.add_argument("--output", default="distance.pt")
     parser.add_argument("--dna-model", default="bioscan-ml/BarcodeBERT")
     parser.add_argument("--shared-dim", type=int, default=256)
     parser.add_argument("--hidden-dim", type=int, default=512)
-    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--batch-size", type=int, default=1000)
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--num-workers", type=int, default=0)
@@ -353,25 +276,33 @@ def main():
     parser.add_argument("--train-alignment", action=argparse.BooleanOptionalAction, default=True)           # specify "--no-train-alignment" to not train alignment
     parser.add_argument("--temperature", type=float, default=0.07)
     parser.add_argument("--cache-size", type=int, default=20000)
+    parser.add_argument("--data-source", type=str, default="manifest")
+    parser.add_argument("--bioscan-root", type=str, default="~/Datasets/bioscan/")
+    parser.add_argument("--bioscan-split", type=str, default="train") # train, val, test
     args = parser.parse_args()                                                                              # Creates an object containing all the command line arguments. 
 
     set_seed(args.seed)                                                                                     # Call the helper function to set the random seed. 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")                                   # Use Cuda if GPU is available, otherwise use the CPU.
     
     species_to_ids = make_species_to_ids(args.train_csv)
+
     model = build_model(                                                                                    # Creates the model components.
         dna_model_name=args.dna_model,
         shared_dim=args.shared_dim,
         hidden_dim=args.hidden_dim,
     ).to(device) 
 
-    loader = make_loader(                                                                                   # Creates the dataset and dataloader from above. 
-        args.train_csv,
-        model,
+    loader = make_loader(           
+        model=model,                                                                        # Creates the dataset and dataloader from above. 
         batch_size=args.batch_size,
         shuffle=True,
+        data_source=args.data_source,
+        manifest_path=args.train_csv,
+        species_to_ids=species_to_ids or {},
         num_workers=args.num_workers,
-        species_to_ids=species_to_ids,
+        bioscan_root=args.bioscan_root,
+        split=args.bioscan_split,
+        download=True,
     )
 
     alignment_training_losses = []  
@@ -416,6 +347,7 @@ def main():
             distance_optimizer,
             device,
             target_distance_cache,
+            args.modality,
             freeze_alignment,
         )
         distance_training_losses.append(loss)

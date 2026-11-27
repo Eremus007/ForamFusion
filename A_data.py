@@ -2,10 +2,217 @@
 from pathlib import Path
 import shutil
 import csv
-import os
-import csv
 import random
 from collections import defaultdict
+from bioscan_dataset import BIOSCAN5M
+from torch.utils.data import Dataset
+from torch.nn.utils.rnn import pad_sequence
+
+from PIL import Image
+from torch.utils.data import DataLoader, Dataset
+
+import torch
+import torch.nn as nn
+
+
+class BIOSCANDataset(Dataset):
+    def __init__(self, root, split, image_transform, dna_tokenizer, species_to_ids=None,
+                 download=True):
+        self.base = BIOSCAN5M(
+            root=str(root),
+            split=split,
+            modality=("image", "dna"),
+            image_package="cropped_256",
+            max_nucleotides=660,
+            target_type="species",
+            target_format="text",
+            output_format="dict",
+            transform=image_transform,
+            download=download,
+        )
+        self.species_to_ids = species_to_ids or {}
+        self.dna_tokenizer = dna_tokenizer 
+
+    def __len__(self):
+        return len(self.base)
+
+    def __getitem__(self, index):
+        sample = self.base[index]
+        species = sample.get("species")
+        species = species.strip() if isinstance(species, str) else ""
+
+        label = self.species_to_ids.get(species, -1)
+        sample_id = str(self.base.metadata.iloc[index]["processid"])
+
+        sequence = normalize_dna_sequence(sample["dna"])                                               # Takes the barcode sequence from the csv and runs it through the normalization function. 
+        if not sequence:
+            raise ValueError(f"Empty DNA sequence for sample {sample_id}")                            # Checks whether the sequence is empty after preprocessing. 
+        encoded = self.dna_tokenizer(                                                                       # Passes the sequence into the BarcodeBERT tokenizer.
+            sequence,
+            padding=True,                                                                                   # Padding happens later in the collator
+            return_tensors="pt",
+        )
+        input_ids = torch.as_tensor(encoded["input_ids"]).reshape(-1).long()                                # Returns the token IDs after flattening it to a single list in 64-bit integer tensor format. 
+        attention_mask = torch.as_tensor(encoded["attention_mask"]).reshape(-1).long()                      # Does something similar for the attention mask as above.
+
+        return sample["image"], input_ids, attention_mask, label, sequence, sample_id
+
+
+class PairedSpecimenDataset(Dataset):
+    """Takes Manifest CSV and turns it into paired training examples."""
+    """One CSV row per specimen with a matched image and DNA sequence."""
+
+    CHECK_IF_EXIST = {"processid", "sampleid", "species", "dna_barcode"}
+
+    def __init__(self, manifest_path: str | Path, image_transform, dna_tokenizer, species_to_ids: dict[str, int]):
+        self.manifest_path = Path(manifest_path).resolve()                                                  # Resolve CSV path into an absolute path.
+        with self.manifest_path.open("r", newline="", encoding="utf-8-sig") as file:                           # Open/Read CSV
+            reader = csv.DictReader(file)                                                                      # Turns each row of the CSV into a python dictionary.
+            missing = self.CHECK_IF_EXIST - set(reader.fieldnames or [])                                   # Check missing columns.
+            if missing:
+                raise ValueError(f"Manifest is missing columns: {sorted(missing)}")
+            self.rows = list(reader)
+
+        if not self.rows:
+            raise ValueError(f"No samples found in {self.manifest_path}")
+
+        sample_ids = [row["sampleid"] for row in self.rows]                                                # Creates a list of sample IDs
+        if len(set(sample_ids)) != len(sample_ids):                                                         # Check for and remove duplicates
+            raise ValueError(
+                "Ensure one row per unique sample_id"
+            )
+
+        self.image_transform = image_transform                                                              # Stores the image preprocessing function in the dataset object.
+        self.dna_tokenizer = dna_tokenizer                                                                  # Stores the BarcodeBERT tokenizer in the dataset object.
+        self.species_to_ids = species_to_ids
+
+    def __len__(self):
+        return len(self.rows)                                                                               # Returns the number of CSV rows and thus the amount of sample pairs. 
+
+    def __getitem__(self, index):                                                                           # Given an index, how do I retrieve one sample example?
+        row = self.rows[index]  
+        image_path = Path("./images/"+ row["processid"] + ".jpg")
+        if not image_path.is_absolute():
+            image_path = self.manifest_path.parent / image_path                                             # Turn absolute paths relative.
+
+        with Image.open(image_path) as image:                                                               # Open the image using Pillow.
+            image = self.image_transform(image.convert("RGB"))                                              # Ensure the image has three color channels then does the preprocessing for the image encoder.
+
+        sequence = normalize_dna_sequence(row["dna_barcode"])                                               # Takes the barcode sequence from the csv and runs it through the normalization function. 
+        if not sequence:
+            raise ValueError(f"Empty DNA sequence for sample {row['sampleid']}")                            # Checks whether the sequence is empty after preprocessing. 
+        encoded = self.dna_tokenizer(                                                                       # Passes the sequence into the BarcodeBERT tokenizer.
+            sequence,
+            padding=True,                                                                                   # Padding happens later in the collator
+            return_tensors="pt",
+        )
+
+        input_ids = torch.as_tensor(encoded["input_ids"]).reshape(-1).long()                                # Returns the token IDs after flattening it to a single list in 64-bit integer tensor format. 
+        attention_mask = torch.as_tensor(encoded["attention_mask"]).reshape(-1).long()                      # Does something similar for the attention mask as above.
+        species = row["species"].strip()
+        label = torch.tensor(self.species_to_ids.get(species, -1), dtype=torch.long)
+
+        # if index < 5:  
+        #     print(row["sampleid"] , tuple(input_ids.shape), tuple(attention_mask.shape))
+
+        return image, input_ids, attention_mask, label, sequence, row["sampleid"]                                     # Returns everything needed from the requested sample. 
+
+
+class PairedCollator:
+    def __init__(self, tokenizer):
+        self.pad_id = tokenizer.pad_token_id
+        if self.pad_id is None:
+            self.pad_id = tokenizer.convert_tokens_to_ids("[UNK]")
+        if isinstance(self.pad_id, (list, tuple)):
+            if len(self.pad_id) != 1:
+                raise ValueError(f"Expected one padding ID, got {self.pad_id!r}")
+            self.pad_id = self.pad_id[0]
+
+    def __call__(self, samples):
+        images, ids, masks, labels, sequences, sample_ids = zip(*samples)
+
+        input_ids = pad_sequence(
+            [torch.as_tensor(x).reshape(-1).long() for x in ids],
+            batch_first=True,
+            padding_value=self.pad_id,
+        )
+        attention_mask = pad_sequence(
+            [torch.as_tensor(x).reshape(-1).long() for x in masks],
+            batch_first=True,
+            padding_value=0,
+        )
+
+        labels = torch.tensor(
+            [int(torch.as_tensor(label).item()) for label in labels],
+            dtype=torch.long,
+        )
+
+        return (
+            torch.stack(images),
+            input_ids,
+            attention_mask,
+            labels,
+            list(sequences),
+            list(sample_ids),
+        )
+    
+def make_loader(
+    model,
+    batch_size,
+    shuffle,
+    data_source="manifest",
+    manifest_path=None,
+    bioscan_root=None,
+    split=None,
+    species_to_ids=None,
+    num_workers=0,
+    download=False,
+):
+    alignment = model["alignment"]
+    image_transform = alignment.image_encoder.preprocess
+    tokenizer = alignment.dna_encoder.tokenizer
+
+    if data_source == "manifest":
+        if manifest_path is None:
+            raise ValueError("manifest_path is required for data_source='manifest'")
+        dataset = PairedSpecimenDataset(
+            manifest_path,
+            image_transform,
+            dna_tokenizer=tokenizer,
+            species_to_ids=species_to_ids,
+        )
+    elif data_source == "bioscan":
+        if bioscan_root is None or split is None:
+            raise ValueError("bioscan_root and split are required for BIOSCAN")
+        dataset = BIOSCANDataset(
+            bioscan_root,
+            split,
+            image_transform,
+            dna_tokenizer=tokenizer,
+            species_to_ids=species_to_ids,
+            download=download,
+        )
+    else:
+        raise ValueError(f"Please specify a data source [alignment/bioscan] you entered: {data_source}")
+
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=shuffle,
+        num_workers=num_workers,
+        pin_memory=torch.cuda.is_available(),
+        drop_last=False,
+        # collate_fn=PairedCollator(tokenizer),
+    )
+
+
+def normalize_dna_sequence(sequence: str) -> str:
+    """Normalize a sequence body; do not pass FASTA headers."""
+    sequence = "".join(sequence.split()).upper().replace("U", "T")                      # remove empty space, ensure all characters are uppercase and ensure input RNA sequences are read as DNA. 
+    # Keep the input alphabet compatible with BarcodeBERT.
+    return "".join(base if base in "ACGT" else "N" for base in sequence)            
+
+# ------------------------------------------------------------------------------- Functions below are used for creating custom manifest and are not used inside the architecture. 
 
 def get_sequences(file="./csv/BIOSCAN_5M_Insect_Dataset_metadata.csv"):
     with open(file, 'r') as inputfile:
@@ -25,11 +232,13 @@ def get_line(file="./csv/BIOSCAN_5M_Insect_Dataset_metadata.csv"):
             line = inputfile.readline().split(',')
         inputfile.close()
 
+
 def write_to_file(output_path, line, overwrite=True):
      if overwrite:
           open(output_path, 'w').close()
      with open(output_path, "a") as outputfile:
           outputfile.write(line)
+
 
 def convert_BIOSCAN_metadata(file="./csv/BIOSCAN_5M_Insect_Dataset_metadata.csv", output_path="./data/manifest.csv", num_pairs=10):
     counter = 0
@@ -48,9 +257,11 @@ def convert_BIOSCAN_metadata(file="./csv/BIOSCAN_5M_Insect_Dataset_metadata.csv"
                 break
         inputfile.close()
 
+
 def find_image(directory, filename, filetype=".jpg"):
     image_paths = list(directory.rglob(filename+filetype))
     return image_paths
+
 
 def copy_image_to_directory(original_directory, target_directory):
     source_path = Path(original_directory)
@@ -61,6 +272,7 @@ def copy_image_to_directory(original_directory, target_directory):
     target_path = target_directory / filename
 
     shutil.copy2(original_directory, target_path)
+
 
 def prepare_manifest(images_directory, manifest_file="./data/manifest.csv"):
     with open(manifest_file, 'r') as inputfile:
@@ -73,6 +285,7 @@ def prepare_manifest(images_directory, manifest_file="./data/manifest.csv"):
                 
                 line = inputfile.readline().split(',')
             inputfile.close()
+
 
 def split_manifest(
     input_path,
@@ -150,8 +363,6 @@ def split_manifest(
     print(f"Saved: {train_path}")
     print(f"Saved: {val_path}")
     
-
-
 if __name__ == "__main__":
 
     # output = "./data/manifest.csv"

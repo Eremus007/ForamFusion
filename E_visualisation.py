@@ -44,7 +44,7 @@ def calculate_umap_features(embedding_sets):
     return projected_sets
 
 
-def show_umap_features(embedding_sets, labels):
+def show_umap_features(embedding_sets, labels, filename):
     projected_sets = calculate_umap_features(embedding_sets)
     plot_data = []
     for name, projected in projected_sets.items():
@@ -67,7 +67,7 @@ def show_umap_features(embedding_sets, labels):
         opacity=0.7,
     )
     fig.update_traces(marker=dict(size=5))
-    fig.write_html("vector_space.html")
+    fig.write_html(f"{filename}.html")
     fig.show()
 
 if __name__ == "__main__":

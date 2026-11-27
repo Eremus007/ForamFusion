@@ -160,8 +160,8 @@ def main():
 
     if args.visualize:
         embeddings = extract_embeddings(model, loader, device)
-        show_umap_features({"DNA": embeddings["dna_embeddings"], "Image": embeddings["image_embeddings"]}, embeddings["labels"])
-        show_umap_features({"FUSED": embeddings["fused_embeddings"]}, embeddings["labels"])
+        show_umap_features({"DNA": embeddings["dna_embeddings"], "Image": embeddings["image_embeddings"]}, embeddings["labels"], "Alignned_vector_space")
+        show_umap_features({"FUSED": embeddings["fused_embeddings"]}, embeddings["labels"], "Fused_classification_vector_space")
 
     sample_ids, labels, predictions, logits, metrics, confusion = (
         evaluate_model(

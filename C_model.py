@@ -151,7 +151,6 @@ class DistanceHead(nn.Module):
         return self.layers(pair_features).squeeze(-1)
 
 
-
 if __name__ == "__main__":
     print("This file holds the alignment and projection classes for the ForamFusion model, " \
     "please run either 'Run_alignment_train.py' for training or 'Run_evaluation.py' for evaluation of a previously trained model.")

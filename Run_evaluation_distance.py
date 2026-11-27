@@ -8,7 +8,8 @@ from pathlib import Path
 import torch
 import torch.nn.functional as FUNC_OP
 
-from Run_distance_prediction_train import build_model, make_loader, set_seed, DistanceCache
+from A_data import make_loader, BIOSCANDataset, PairedSpecimenDataset
+from Run_distance_train import build_model, set_seed, DistanceCache
 from D_loss import (
     symmetric_info_nce, 
     distance_prediction_loss, 
@@ -203,8 +204,8 @@ def main():
 
     if args.visualize:
         embeddings = extract_embeddings(model, loader, device)
-        show_umap_features({"DNA": embeddings["dna_embeddings"], "Image": embeddings["image_embeddings"]}, embeddings["labels"])
-        show_umap_features({"FUSED": embeddings["fused_embeddings"]}, embeddings["labels"])
+        show_umap_features({"DNA": embeddings["dna_embeddings"], "Image": embeddings["image_embeddings"]}, embeddings["labels"], "Alignned_vector_space")
+        show_umap_features({"FUSED": embeddings["fused_embeddings"]}, embeddings["labels"], "Fused_distance_vector_space")
 
     pair_ids, targets, predicted_distances, metrics = (
         evaluate_model(
