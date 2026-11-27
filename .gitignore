@@ -12,3 +12,4 @@ data/val_manifest.csv
 data/manifest.csv
 vector_space.html
 data/manifest.csv
+*.pt

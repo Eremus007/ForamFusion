@@ -97,7 +97,7 @@ def set_seed(seed: int):
         torch.cuda.manual_seed_all(seed)                                                                    # Set seed for CUDA random number generator as well. 
 
 
-def build_model(dna_model_name: str, shared_dim: int, hidden_dim: int):
+def build_model(dna_model_name: str, shared_dim: int, hidden_dim: int, modality: str):
     """
     Creates the model component objects and then returns them as a single torch dictionary object.
     """
@@ -119,6 +119,7 @@ def build_model(dna_model_name: str, shared_dim: int, hidden_dim: int):
     distance = DistanceHead(
         fused_dim=fusion.output_dim,
         hidden_dim=hidden_dim,
+        modality=modality
     )
 
     return nn.ModuleDict({
@@ -221,6 +222,12 @@ def train_distance_one_epoch(model, loader, optimizer, device, distance_cache, m
         query_ids = torch.tensor(valid_queries, device=device)
         target_ids = torch.tensor(valid_targets, device=device)
 
+        # print("image_z:", image_z.shape)
+        # print("dna_z:", dna_z.shape)
+        # print("fused:", fused.shape)
+        # print("query:", fused[query_ids].shape)
+        # print("target:", fused[target_ids].shape)
+
         if modality == "dna":
             predicted_distances = model["distance"](dna_z[query_ids], dna_z[target_ids])
             print("Selected: DNA-Only") 
@@ -261,6 +268,7 @@ def train_distance_one_epoch(model, loader, optimizer, device, distance_cache, m
     
 def main():
     ### python run_distance_prediction_train.py --train-csv ./data/train_manifest.csv --output ./distance.pt --train-alignment
+    # python Run_distance_prediction_train_bioscan.py --train-csv ./data/train_manifest.csv --output ./test.pt --modality multimodal
     parser = argparse.ArgumentParser()                                                                      # Arguments coming from the command line.
     parser.add_argument("--train-csv", required=True)
     parser.add_argument("--modality", type=str, default="multimodal") # {dna, image, multimodal}
@@ -273,7 +281,7 @@ def main():
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42069)
-    parser.add_argument("--train-alignment", action=argparse.BooleanOptionalAction, default=True)           # specify "--no-train-alignment" to not train alignment
+    parser.add_argument("--train-alignment", action=argparse.BooleanOptionalAction, default=False)           # specify "--no-train-alignment" to not train alignment
     parser.add_argument("--temperature", type=float, default=0.07)
     parser.add_argument("--cache-size", type=int, default=20000)
     parser.add_argument("--data-source", type=str, default="manifest")
@@ -290,6 +298,7 @@ def main():
         dna_model_name=args.dna_model,
         shared_dim=args.shared_dim,
         hidden_dim=args.hidden_dim,
+        modality=args.modality,
     ).to(device) 
 
     loader = make_loader(           

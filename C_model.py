@@ -134,17 +134,27 @@ class DistanceHead(nn.Module):
     Predict a distance between two specimen embeddings using Neural regression.
     """
 
-    def __init__(self, fused_dim: int, hidden_dim: int = 512):
+    def __init__(self, fused_dim: int, hidden_dim: int = 512, modality: str = "multimodal"):
         super().__init__()
 
-        self.layers = nn.Sequential(
-            nn.Linear(2 * fused_dim, hidden_dim),
-            nn.GELU(),
-            nn.Linear(hidden_dim, hidden_dim // 2),
-            nn.GELU(),
-            nn.Linear(hidden_dim // 2, 1),
-            nn.Softplus(),
-        )
+        if modality == "multimodal":
+            self.layers = nn.Sequential(
+                nn.Linear(2 * fused_dim, hidden_dim),
+                nn.GELU(),
+                nn.Linear(hidden_dim, hidden_dim // 2),
+                nn.GELU(),
+                nn.Linear(hidden_dim // 2, 1),
+                nn.Softplus(),
+            )
+        else:   
+            self.layers = nn.Sequential(
+                nn.Linear(fused_dim, hidden_dim),
+                nn.GELU(),
+                nn.Linear(hidden_dim, hidden_dim // 2),
+                nn.GELU(),
+                nn.Linear(hidden_dim // 2, 1),
+                nn.Softplus(),
+            )
 
     def forward(self, fused_a: torch.Tensor, fused_b: torch.Tensor) -> torch.Tensor:
         pair_features = torch.cat((torch.abs(fused_a - fused_b), fused_a * fused_b), dim=-1)
