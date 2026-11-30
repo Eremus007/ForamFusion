@@ -9,7 +9,7 @@ import torch
 import torch.nn.functional as FUNC_OP
 
 from A_data import make_loader, BIOSCANDataset, PairedSpecimenDataset
-from Run_distance_train import build_model, set_seed, DistanceCache
+from Archive.Run_distance_train import build_model, set_seed, DistanceCache
 from D_loss import (
     symmetric_info_nce, 
     distance_prediction_loss, 

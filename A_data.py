@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import csv
 import random
+import itertools
 from collections import defaultdict
 from bioscan_dataset import BIOSCAN5M
 from torch.utils.data import Dataset
@@ -118,43 +119,43 @@ class PairedSpecimenDataset(Dataset):
         return image, input_ids, attention_mask, label, sequence, row["sampleid"]                                     # Returns everything needed from the requested sample. 
 
 
-class PairedCollator:
-    def __init__(self, tokenizer):
-        self.pad_id = tokenizer.pad_token_id
-        if self.pad_id is None:
-            self.pad_id = tokenizer.convert_tokens_to_ids("[UNK]")
-        if isinstance(self.pad_id, (list, tuple)):
-            if len(self.pad_id) != 1:
-                raise ValueError(f"Expected one padding ID, got {self.pad_id!r}")
-            self.pad_id = self.pad_id[0]
+# class PairedCollator:
+#     def __init__(self, tokenizer):
+#         self.pad_id = tokenizer.pad_token_id
+#         if self.pad_id is None:
+#             self.pad_id = tokenizer.convert_tokens_to_ids("[UNK]")
+#         if isinstance(self.pad_id, (list, tuple)):
+#             if len(self.pad_id) != 1:
+#                 raise ValueError(f"Expected one padding ID, got {self.pad_id!r}")
+#             self.pad_id = self.pad_id[0]
 
-    def __call__(self, samples):
-        images, ids, masks, labels, sequences, sample_ids = zip(*samples)
+#     def __call__(self, samples):
+#         images, ids, masks, labels, sequences, sample_ids = zip(*samples)
 
-        input_ids = pad_sequence(
-            [torch.as_tensor(x).reshape(-1).long() for x in ids],
-            batch_first=True,
-            padding_value=self.pad_id,
-        )
-        attention_mask = pad_sequence(
-            [torch.as_tensor(x).reshape(-1).long() for x in masks],
-            batch_first=True,
-            padding_value=0,
-        )
+#         input_ids = pad_sequence(
+#             [torch.as_tensor(x).reshape(-1).long() for x in ids],
+#             batch_first=True,
+#             padding_value=self.pad_id,
+#         )
+#         attention_mask = pad_sequence(
+#             [torch.as_tensor(x).reshape(-1).long() for x in masks],
+#             batch_first=True,
+#             padding_value=0,
+#         )
 
-        labels = torch.tensor(
-            [int(torch.as_tensor(label).item()) for label in labels],
-            dtype=torch.long,
-        )
+#         labels = torch.tensor(
+#             [int(torch.as_tensor(label).item()) for label in labels],
+#             dtype=torch.long,
+#         )
 
-        return (
-            torch.stack(images),
-            input_ids,
-            attention_mask,
-            labels,
-            list(sequences),
-            list(sample_ids),
-        )
+#         return (
+#             torch.stack(images),
+#             input_ids,
+#             attention_mask,
+#             labels,
+#             list(sequences),
+#             list(sample_ids),
+#         )
     
 def make_loader(
     model,
@@ -211,6 +212,75 @@ def normalize_dna_sequence(sequence: str) -> str:
     sequence = "".join(sequence.split()).upper().replace("U", "T")                      # remove empty space, ensure all characters are uppercase and ensure input RNA sequences are read as DNA. 
     # Keep the input alphabet compatible with BarcodeBERT.
     return "".join(base if base in "ACGT" else "N" for base in sequence)            
+
+
+def collect_records(loader):
+    records = []
+    seen_ids = set()
+
+    for _images, _input_ids, _mask, _labels, sequences, sample_ids in loader:
+        for sample_id, sequence in zip(sample_ids, sequences):
+            sample_id = str(sample_id)
+            if sample_id in seen_ids:
+                raise ValueError(f"Duplicate sample_id in split: {sample_id}")
+            seen_ids.add(sample_id)
+            records.append({"sample_id": sample_id, "sequence": sequence})
+
+    return records
+
+
+def make_fixed_pairs(records, requested_pairs, distance_cache, seed):
+    n = len(records)
+    total_possible = n * (n - 1) // 2
+
+    if total_possible == 0:
+        raise ValueError("Need at least two specimens to make pairs.")
+    if requested_pairs < 1:
+        raise ValueError("--validation-pairs must be positive.")
+
+    requested_pairs = min(requested_pairs, total_possible)
+    pairs = []
+
+    def add_pair(i, j):
+        a, b = records[i], records[j]
+        target = distance_cache.get(
+            a["sample_id"], b["sample_id"],
+            a["sequence"], b["sequence"],
+        )
+        if target is not None:
+            pairs.append((a["sample_id"], b["sample_id"], float(target)))
+
+    if requested_pairs == total_possible:
+        # Exact evaluation for a small split.
+        for i, j in itertools.combinations(range(n), 2):
+            add_pair(i, j)
+    else:
+        # Fixed reproducible sample across the full split.
+        rng = random.Random(seed)
+        seen = set()
+        attempts = 0
+        max_attempts = max(1_000, 100 * requested_pairs)
+
+        while len(pairs) < requested_pairs and attempts < max_attempts:
+            i, j = sorted(rng.sample(range(n), 2))
+            attempts += 1
+
+            if (i, j) in seen:
+                continue
+            seen.add((i, j))
+            add_pair(i, j)
+
+    if not pairs:
+        raise ValueError("No valid pair distances were found.")
+
+    if len(pairs) < requested_pairs:
+        print(
+            f"Warning: requested {requested_pairs} valid pairs, "
+            f"but found {len(pairs)}."
+        )
+
+    return pairs
+
 
 # ------------------------------------------------------------------------------- Functions below are used for creating custom manifest and are not used inside the architecture. 
 

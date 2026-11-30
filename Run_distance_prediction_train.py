@@ -18,7 +18,12 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from collections import OrderedDict
 
-from A_data import PairedSpecimenDataset, make_loader
+from A_data import (
+    PairedSpecimenDataset, 
+    make_loader,
+    collect_records,
+    make_fixed_pairs,
+)
 from B_encoders import (
     BarcodeBERTEncoder,
     ResNet50Encoder,
@@ -30,7 +35,6 @@ from D_loss import (
     distance_prediction_loss, 
     align_sequences, 
     preprocess_sequences, 
-    calculate_transitions_and_transversions, 
     hamming_distance,
     jukes_cantor_distance, 
     kimura_distance
@@ -128,6 +132,7 @@ def build_model(dna_model_name: str, shared_dim: int, hidden_dim: int, modality:
         "distance": distance,
     })
 
+
 def calculate_distance_for_pair(seq_a: str, seq_b: str, distance : str = "kimura") -> float | None:
     """
     Calculate one pair's distance, but return None if the pair is invalid.
@@ -138,6 +143,16 @@ def calculate_distance_for_pair(seq_a: str, seq_b: str, distance : str = "kimura
     if distance == "kimura":
         try:
             return float(kimura_distance(cleaned_a, cleaned_b))
+        except (ValueError, ZeroDivisionError): # IF the pair is saturated or has no comparable sites
+            return None
+    elif distance == "hamming":
+        try:
+            return float(hamming_distance(cleaned_a, cleaned_b))
+        except (ValueError, ZeroDivisionError): # IF the pair is saturated or has no comparable sites
+            return None
+    elif distance == "jukes_cantor":
+        try:
+            return float(jukes_cantor_distance(cleaned_a, cleaned_b))
         except (ValueError, ZeroDivisionError): # IF the pair is saturated or has no comparable sites
             return None
 
@@ -171,7 +186,7 @@ def train_alignment_one_epoch(alignment, loader, optimizer, device, temperature)
     return total_loss / steps                                                                        # Return average loss over all batches. 
 
 
-def train_distance_one_epoch(model, loader, optimizer, device, distance_cache, modality, freeze_alignment=True):
+def train_distance_one_epoch(model, train_loader, optimizer, device, distance_cache, modality, freeze_alignment=True):
     """one complete pass through the training dataset.."""
     model.train()
 
@@ -183,7 +198,7 @@ def train_distance_one_epoch(model, loader, optimizer, device, distance_cache, m
     total_squared_error = 0.0
     total_pairs = 0
 
-    for images, input_ids, attention_mask, _labels, sequences, sample_ids in loader:
+    for images, input_ids, attention_mask, _labels, sequences, sample_ids in train_loader:
         batch_size = len(sequences)
         if batch_size < 2:
             continue
@@ -265,35 +280,121 @@ def train_distance_one_epoch(model, loader, optimizer, device, distance_cache, m
         raise ValueError("No valid distance pairs were found.")
     
     return average_epoch_loss, mae, mse, rmse   
-    
+
+
+@torch.no_grad()
+def validate_epoch(model, loader, fixed_pairs, device, modality, pair_batch_size=1024):
+    model.eval()
+    embeddings = {}
+
+    for images, input_ids, attention_mask, _labels, _sequences, sample_ids in loader:
+        images = images.to(device, non_blocking=True)
+        input_ids = input_ids.to(device, non_blocking=True)
+        attention_mask = attention_mask.to(device, non_blocking=True)
+
+        image_z, dna_z = model["alignment"](
+            images, input_ids, attention_mask
+        )
+
+        if modality == "dna":
+            selected = dna_z
+        elif modality == "image":
+            selected = image_z
+        else:
+            selected = model["fusion"](image_z, dna_z)
+
+        for sample_id, embedding in zip(sample_ids, selected):
+            embeddings[str(sample_id)] = embedding.detach().cpu()
+
+    abs_error_sum = 0.0
+    squared_error_sum = 0.0
+    n_pairs = 0
+
+    for start in range(0, len(fixed_pairs), pair_batch_size):
+        chunk = fixed_pairs[start:start + pair_batch_size]
+        ids_a, ids_b, targets = zip(*chunk)
+
+        missing = [
+            sid for sid in (*ids_a, *ids_b)
+            if sid not in embeddings
+        ]
+        if missing:
+            raise KeyError(f"Pair IDs missing from loader: {missing[:5]}")
+
+        a = torch.stack([embeddings[sid] for sid in ids_a]).to(device)
+        b = torch.stack([embeddings[sid] for sid in ids_b]).to(device)
+        y = torch.tensor(targets, dtype=a.dtype, device=device)
+
+        prediction = model["distance"](a, b).reshape(-1)
+        if prediction.shape != y.shape:
+            raise ValueError(
+                f"Prediction shape {prediction.shape} != target shape {y.shape}"
+            )
+
+        errors = prediction - y
+        abs_error_sum += errors.abs().sum().item()
+        squared_error_sum += errors.square().sum().item()
+        n_pairs += len(chunk)
+
+    if n_pairs == 0:
+        raise ValueError("No validation pairs were evaluated.")
+
+    mae = abs_error_sum / n_pairs
+    rmse = (squared_error_sum / n_pairs) ** 0.5
+
+    return mae, rmse
+
+
 def main():
-    ### python run_distance_prediction_train.py --train-csv ./data/train_manifest.csv --output ./distance.pt --train-alignment
-    # python Run_distance_prediction_train_bioscan.py --train-csv ./data/train_manifest.csv --output ./test.pt --modality multimodal
+    # python Run_distance_prediction_train.py --data-source bioscan --modality multimodal --output bioscan_multimodal.pt
+    # python Run_distance_prediction_train.py --data-source manifest --train-csv ./data/train_manifest.csv --val-csv ./data/train_manifest.csv --modality multimodal --output manifest_multimodal.pt --validation-pairs 500
+
     parser = argparse.ArgumentParser()                                                                      # Arguments coming from the command line.
-    parser.add_argument("--train-csv", required=True)
-    parser.add_argument("--modality", type=str, default="multimodal") # {dna, image, multimodal}
+    """Dataset specifications"""
+    parser.add_argument("--data-source", choices=["manifest", "bioscan"], default="bioscan")
+    
+    parser.add_argument("--train-csv", default=None)
+    parser.add_argument("--val-csv", default=None)
+
+    parser.add_argument("--bioscan-root", type=str, default="~/Datasets/bioscan/")
+    parser.add_argument("--bioscan-training-split", type=str, default="train") # train, val, test
+    parser.add_argument("--bioscan-validation-split", type=str, default="val") # train, val, test
+    parser.add_argument("--validation-pairs", type=int, default=10000)
+
     parser.add_argument("--output", default="distance.pt")
-    parser.add_argument("--dna-model", default="bioscan-ml/BarcodeBERT")
+
+    """Training Parameters"""
+    parser.add_argument("--modality", type=str, choices=["dna", "image", "multimodal"], default="multimodal")   
+    parser.add_argument("--patience", type=int, default=3)     
+    parser.add_argument("--min-delta", type=float, default=0.0)          
+    parser.add_argument("--max-epochs", type=int, default=30)               
     parser.add_argument("--shared-dim", type=int, default=256)
     parser.add_argument("--hidden-dim", type=int, default=512)
-    parser.add_argument("--batch-size", type=int, default=1000)
-    parser.add_argument("--epochs", type=int, default=10)
-    parser.add_argument("--learning-rate", type=float, default=1e-3)
+    parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--num-workers", type=int, default=0)
-    parser.add_argument("--seed", type=int, default=42069)
-    parser.add_argument("--train-alignment", action=argparse.BooleanOptionalAction, default=False)           # specify "--no-train-alignment" to not train alignment
+
+    parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--temperature", type=float, default=0.07)
     parser.add_argument("--cache-size", type=int, default=20000)
-    parser.add_argument("--data-source", type=str, default="manifest")
-    parser.add_argument("--bioscan-root", type=str, default="~/Datasets/bioscan/")
-    parser.add_argument("--bioscan-split", type=str, default="train") # train, val, test
+    parser.add_argument("--dna-model", default="bioscan-ml/BarcodeBERT")
+
+    """Optional Reproducibility"""
+    parser.add_argument("--train-alignment", action=argparse.BooleanOptionalAction, default=False)           # specify "--no-train-alignment" to not train alignment
+    parser.add_argument("--alignment-epochs", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=42069)
+
+    
     args = parser.parse_args()                                                                              # Creates an object containing all the command line arguments. 
 
     set_seed(args.seed)                                                                                     # Call the helper function to set the random seed. 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")                                   # Use Cuda if GPU is available, otherwise use the CPU.
-    
-    species_to_ids = make_species_to_ids(args.train_csv)
 
+    if args.data_source == "manifest":
+        species_to_ids = make_species_to_ids(args.train_csv)
+    else:
+        species_to_ids = {}
+
+    print("Building Model components...")
     model = build_model(                                                                                    # Creates the model components.
         dna_model_name=args.dna_model,
         shared_dim=args.shared_dim,
@@ -301,18 +402,33 @@ def main():
         modality=args.modality,
     ).to(device) 
 
-    loader = make_loader(           
-        model=model,                                                                        # Creates the dataset and dataloader from above. 
-        batch_size=args.batch_size,
+    print("Creating training dataset loader...")
+    train_loader = make_loader(           
+        model=model,
+        batch_size=args.batch_size,                                                                     
         shuffle=True,
         data_source=args.data_source,
         manifest_path=args.train_csv,
         species_to_ids=species_to_ids or {},
         num_workers=args.num_workers,
         bioscan_root=args.bioscan_root,
-        split=args.bioscan_split,
+        split=args.bioscan_training_split,
         download=True,
     )
+
+    print("Creating validation dataset loader...")
+    validation_loader = make_loader(           
+            model=model,                                                                    
+            batch_size=args.batch_size,
+            shuffle=False,
+            data_source=args.data_source,
+            manifest_path=args.val_csv,
+            species_to_ids=species_to_ids or {},
+            num_workers=args.num_workers,
+            bioscan_root=args.bioscan_root,
+            split=args.bioscan_validation_split,
+            download=True,
+        )
 
     alignment_training_losses = []  
     distance_training_losses = []                                                                                    # Create empty lists to store training values per epoch                                                                              
@@ -323,10 +439,10 @@ def main():
         alignment_optimizer = torch.optim.AdamW(
             (p for p in alignment.parameters() if p.requires_grad), lr=args.learning_rate)
 
-        for epoch in range(1, args.epochs + 1):
+        for epoch in range(1, args.alignment_epochs + 1):
             loss = train_alignment_one_epoch(
                 alignment,
-                loader,
+                train_loader,
                 alignment_optimizer,
                 device,
                 temperature=args.temperature,
@@ -345,28 +461,83 @@ def main():
         freeze_alignment = False
         distance_parameters = [p for p in model.parameters() if p.requires_grad]                          # Train alignment, fusion, and distance model together.
 
+    print("Collecting Records...")
+    val_records = collect_records(validation_loader)
+    validation_distance_cache = DistanceCache(
+        max_entries=max(args.validation_pairs, 1)
+    )
+
+    print("Creating Fixed validation pairs...")
+    fixed_val_pairs = make_fixed_pairs(
+        val_records,
+        args.validation_pairs,
+        validation_distance_cache,
+        seed=args.seed + 1,
+    )
+    print(f"Using {len(fixed_val_pairs)} fixed validation pairs")
     
     print("Training Distance Model...")
     distance_optimizer = torch.optim.AdamW(distance_parameters, lr=args.learning_rate)
     target_distance_cache = DistanceCache(max_entries=args.cache_size)
-    for epoch in range(1, args.epochs + 1):                                                                 # Distance prediction Training loop
-        loss, mae, mse, rmse = train_distance_one_epoch(
+    validation_distance_cache = DistanceCache(max_entries=args.cache_size)
+
+    best_val_mae = float("inf")
+    best_state = None
+    bad_epochs = 0
+
+    for epoch in range(1, args.max_epochs + 1):                                                                 # Distance prediction Training loop
+        train_loss, train_mae, train_mse, train_rmse = train_distance_one_epoch(
             model,
-            loader,
+            train_loader,
             distance_optimizer,
             device,
             target_distance_cache,
             args.modality,
             freeze_alignment,
         )
-        distance_training_losses.append(loss)
-        print(f"epoch={epoch:03d} train_loss={loss:.5f} mean_absolute_error={mae:.5f} mean_squared_error={mse:.5f} Root_mean_squared_error={rmse:.5f}")
+        distance_training_losses.append(train_loss)
+        print(f"Train values:  epoch={epoch:03d} train_loss={train_loss:.5f} mean_absolute_error={train_mae:.5f} mean_squared_error={train_mse:.5f} Root_mean_squared_error={train_rmse:.5f}")
+
+        val_mae, val_rmse = validate_epoch(
+            model,
+            validation_loader,
+            fixed_val_pairs,
+            device,
+            args.modality,
+        )
+
+        improved = val_mae < best_val_mae - args.min_delta
+        if improved:
+            best_val_mae = val_mae
+            bad_epochs = 0
+            best_state = {
+                key: value.detach().cpu().clone()
+                for key, value in model.state_dict().items()
+            }
+        else:
+            bad_epochs += 1
+
+        print(
+            f"epoch={epoch:03d} "
+            f"train_mae={train_mae:.5f} "
+            f"val_mae={val_mae:.5f} "
+            f"val_rmse={val_rmse:.5f} "
+            f"patience={bad_epochs}/{args.patience}"
+        )
+
+        if bad_epochs >= args.patience:
+            print(f"Early stopping; best validation MAE={best_val_mae:.5f}")
+            break
+
+    if best_state is None:
+        raise RuntimeError("No validation checkpoint was recorded.")
+
+    model.load_state_dict(best_state)
 
     show_curve(distance_training_losses)
         
     output_path = Path(args.output)                                                                         # Turns the output filename into a path
     output_path.parent.mkdir(parents=True, exist_ok=True)                                                   # Create parent directory if it does not already exist. 
-    # UPDATE TO SAVE ONLY STUFF I NEED LATER!
     torch.save(                                                                                             # Create PyTorch checkpoint
         {
             "model_weights":  model.state_dict(),
