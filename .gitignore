@@ -13,3 +13,4 @@ data/manifest.csv
 vector_space.html
 data/manifest.csv
 *.pt
+/outputs

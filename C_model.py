@@ -111,23 +111,24 @@ class FusionHead(nn.Module):
         return fused                                             # Return a fused representation of each sample. 
 
 
-class ClassificationHead(nn.Module):
-    """
-    Takes a fused representation and predicts possible species from labels, then returns the raw logits.
-    """
-    def __init__(
-        self,
-        num_species: int,                               # Dimension size of the encoder output
-        hidden_dim: int = 512,                          # Dimension size of the intermediate hidden layer of the projection head.
-    ):
-        super().__init__()                              # Initialize parent neural network module that the projection head inherits from.  
-        self.layers = nn.Sequential(                    # Create sequence of neural network layers. 
-            nn.Linear(hidden_dim, num_species)
-        )
+# class ClassificationHead(nn.Module):
+#     """
+#     Takes a fused representation and predicts possible species from labels, then returns the raw logits.
+#     """
+#     def __init__(
+#         self,
+#         num_species: int,                               # Dimension size of the encoder output
+#         hidden_dim: int = 512,                          # Dimension size of the intermediate hidden layer of the projection head.
+#     ):
+#         super().__init__()                              # Initialize parent neural network module that the projection head inherits from.  
+#         self.layers = nn.Sequential(                    # Create sequence of neural network layers. 
+#             nn.Linear(hidden_dim, num_species)
+#         )
 
-    def forward(self, fused: torch.Tensor):
-        species_logits = self.layers(fused) 
-        return species_logits                           # Return logits in shape [batch_size, num_species]
+#     def forward(self, fused: torch.Tensor):
+#         species_logits = self.layers(fused) 
+#         return species_logits                           # Return logits in shape [batch_size, num_species]
+
 
 class DistanceHead(nn.Module):
     """
