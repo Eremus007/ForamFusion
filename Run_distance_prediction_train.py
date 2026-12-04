@@ -6,6 +6,7 @@ import torch
 import argparse
 import csv
 import random
+import time
 
 import pandas as pd
 import numpy as np
@@ -16,11 +17,9 @@ import torch.nn.functional as FUNC_OP
 
 from PIL import Image
 from pathlib import Path
-from torch.utils.data import DataLoader, Dataset
 from collections import OrderedDict
 
 from A_data import (
-    PairedSpecimenDataset, 
     make_loader,
     collect_records,
     make_fixed_pairs,
@@ -345,10 +344,9 @@ def validate_epoch(model, loader, fixed_pairs, device, modality, pair_batch_size
 
     return mae, rmse
 
-
 def main():
     # python Run_distance_prediction_train.py --data-source bioscan --modality multimodal --output bioscan_multimodal.pt
-    # python Run_distance_prediction_train.py --data-source manifest --train-csv ./data/train_manifest.csv --val-csv ./data/train_manifest.csv --modality multimodal --output manifest_multimodal.pt --validation-pairs 500
+    # python Run_distance_prediction_train.py --data-source manifest --train-csv ./data/train_manifest.csv --val-csv ./data/val_manifest.csv --modality multimodal --output manifest_multimodal.pt --validation-pairs 500
 
     parser = argparse.ArgumentParser()                                                                      # Arguments coming from the command line.
     """Dataset specifications"""
@@ -366,7 +364,7 @@ def main():
 
     """Training Parameters"""
     parser.add_argument("--modality", type=str, choices=["dna", "image", "multimodal"], default="multimodal")   
-    parser.add_argument("--patience", type=int, default=3)     
+    parser.add_argument("--patience", type=int, default=5)     
     parser.add_argument("--min-delta", type=float, default=0.0)          
     parser.add_argument("--max-epochs", type=int, default=30)               
     parser.add_argument("--shared-dim", type=int, default=256)
@@ -570,3 +568,9 @@ def main():
 
 if __name__ == "__main__":
     main()
+   
+
+start = time.time()
+print("hello")
+end = time.time()
+print(end - start)

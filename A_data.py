@@ -51,6 +51,7 @@ class BIOSCANDataset(Dataset):
         encoded = self.dna_tokenizer(                                                                       # Passes the sequence into the BarcodeBERT tokenizer.
             sequence,
             padding=True,                                                                                   # Padding happens later in the collator
+            truncation=True,
             return_tensors="pt",
         )
         input_ids = torch.as_tensor(encoded["input_ids"]).reshape(-1).long()                                # Returns the token IDs after flattening it to a single list in 64-bit integer tensor format. 
@@ -105,6 +106,7 @@ class PairedSpecimenDataset(Dataset):
         encoded = self.dna_tokenizer(                                                                       # Passes the sequence into the BarcodeBERT tokenizer.
             sequence,
             padding=True,                                                                                   # Padding happens later in the collator
+            truncation=True,
             return_tensors="pt",
         )
 
@@ -119,43 +121,41 @@ class PairedSpecimenDataset(Dataset):
         return image, input_ids, attention_mask, label, sequence, row["sampleid"]                                     # Returns everything needed from the requested sample. 
 
 
-# class PairedCollator:
-#     def __init__(self, tokenizer):
-#         self.pad_id = tokenizer.pad_token_id
-#         if self.pad_id is None:
-#             self.pad_id = tokenizer.convert_tokens_to_ids("[UNK]")
-#         if isinstance(self.pad_id, (list, tuple)):
-#             if len(self.pad_id) != 1:
-#                 raise ValueError(f"Expected one padding ID, got {self.pad_id!r}")
-#             self.pad_id = self.pad_id[0]
+class PairedCollator:
+    """THe paired collator stacks the images and padds the sequences using the same padding ID as the UNK class 
+    to protect against sequences of variable length without adding fabricated information to the created embeddings. 
+    """
+    def __init__(self, tokenizer):
+        self.pad_id = 1  # Existing [UNK] token ID
 
-#     def __call__(self, samples):
-#         images, ids, masks, labels, sequences, sample_ids = zip(*samples)
+    def __call__(self, samples):
+        images, ids, masks, labels, sequences, sample_ids = zip(*samples)
 
-#         input_ids = pad_sequence(
-#             [torch.as_tensor(x).reshape(-1).long() for x in ids],
-#             batch_first=True,
-#             padding_value=self.pad_id,
-#         )
-#         attention_mask = pad_sequence(
-#             [torch.as_tensor(x).reshape(-1).long() for x in masks],
-#             batch_first=True,
-#             padding_value=0,
-#         )
+        input_ids = pad_sequence(
+            [torch.as_tensor(x).reshape(-1).long() for x in ids],
+            batch_first=True,
+            padding_value=self.pad_id,
+        )
 
-#         labels = torch.tensor(
-#             [int(torch.as_tensor(label).item()) for label in labels],
-#             dtype=torch.long,
-#         )
+        attention_mask = pad_sequence(
+            [torch.as_tensor(x).reshape(-1).long() for x in masks],
+            batch_first=True,
+            padding_value=0,
+        )
 
-#         return (
-#             torch.stack(images),
-#             input_ids,
-#             attention_mask,
-#             labels,
-#             list(sequences),
-#             list(sample_ids),
-#         )
+        labels = torch.tensor(
+            [int(torch.as_tensor(label).item()) for label in labels],
+            dtype=torch.long,
+        )
+
+        return (
+            torch.stack(images),
+            input_ids,
+            attention_mask,
+            labels,
+            list(sequences),
+            list(sample_ids),
+        )
     
 def make_loader(
     model,
@@ -203,7 +203,7 @@ def make_loader(
         num_workers=num_workers,
         pin_memory=torch.cuda.is_available(),
         drop_last=False,
-        # collate_fn=PairedCollator(tokenizer),
+        collate_fn=PairedCollator(tokenizer),
     )
 
 

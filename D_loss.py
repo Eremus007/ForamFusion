@@ -10,22 +10,30 @@ import math
 """
 Distance Calculation functions, Author: shlomias1 on github - https://github.com/shlomias1/sequence_distance_calculator/blob/main/sequence_distance_calculator.py used under its MIT license.
 """
-def align_sequences(seq1, seq2):
+def align_sequences(seq1, seq2, alignment_type="local"):
     """Align two sequences using PairwiseAligner with basic settings."""
     aligner = PairwiseAligner()
-    aligner.mode = 'local'  # Use local alignment
+    aligner.mode = alignment_type  # Use local alignment
     aligner.open_gap_score = -10  # Penalty for opening a gap
     aligner.extend_gap_score = -0.5  # Penalty for extending a gap
-    alignments = list(aligner.align(seq1, seq2))
-    best_alignment = alignments[0]  # Choose the best alignment
-    aligned_seq1 = best_alignment.target  # Aligned sequence from target
-    aligned_seq2 = best_alignment.query  # Aligned sequence from query
+    best_alignment = aligner.align(seq1, seq2)[0]  # Choose the best alignment
+    # aligned_seq1 = best_alignment.target  # Aligned sequence from target
+    # aligned_seq2 = best_alignment.query  # Aligned sequence from query
+
+    aligned_seq1 = str(best_alignment[0])
+    aligned_seq2 = str(best_alignment[1])
+
     return aligned_seq1, aligned_seq2
 
 def preprocess_sequences(seq1, seq2):
-    """Remove gaps ('-') from aligned sequences."""
-    seq1_cleaned = "".join(base1 for base1, base2 in zip(seq1, seq2) if base1 != '-' and base2 != '-')
-    seq2_cleaned = "".join(base2 for base1, base2 in zip(seq1, seq2) if base1 != '-' and base2 != '-')
+    pairs = [(base1, base2) for base1, base2 in zip(seq1, seq2) if base1 in "ACGT" and base2 in "ACGT"]
+
+    seq1_cleaned = "".join(base1 for base1, _ in pairs)
+    seq2_cleaned = "".join(base2 for _, base2 in pairs)
+
+    # print("============================", "\n")
+    # print(seq1_cleaned)
+    # print(seq2_cleaned)
     return seq1_cleaned, seq2_cleaned
 
 def calculate_transitions_and_transversions(seq1, seq2):
@@ -73,6 +81,7 @@ def kimura_distance(seq1, seq2):
         raise ValueError("Kimura model is not valid for these sequences.")
     dK = -0.5 * math.log(1 - 2 * P - Q) - 0.25 * math.log(1 - 2 * Q)
     return dK
+
 
 #---------------------------------------------------------------------------------------------------
 
