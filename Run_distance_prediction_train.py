@@ -344,6 +344,10 @@ def validate_epoch(model, loader, fixed_pairs, device, modality, pair_batch_size
 
     return mae, rmse
 
+def sync_cuda(device):
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+
 def main():
     # python Run_distance_prediction_train.py --data-source bioscan --modality multimodal --output bioscan_multimodal.pt
     # python Run_distance_prediction_train.py --data-source manifest --train-csv ./data/train_manifest.csv --val-csv ./data/val_manifest.csv --modality multimodal --output manifest_multimodal.pt --validation-pairs 500
@@ -430,6 +434,8 @@ def main():
 
     alignment_training_losses = []  
     distance_training_losses = []                                                                                    # Create empty lists to store training values per epoch                                                                              
+    sync_cuda(device)
+    run_time_start= time.perf_counter()
 
     if args.train_alignment:
         print("Training Alignment Model...")
@@ -484,6 +490,8 @@ def main():
     all_metrics = []
 
     for epoch in range(1, args.max_epochs + 1):                                                                 # Distance prediction Training loop
+        sync_cuda(device)
+        epoch_time_start = time.perf_counter()
         train_loss, train_mae, train_mse, train_rmse = train_distance_one_epoch(
             model,
             train_loader,
@@ -516,7 +524,10 @@ def main():
         else:
             bad_epochs += 1
 
-        all_metrics.append([epoch, train_loss, train_mae, train_rmse, val_mae, val_rmse])
+        sync_cuda(device)
+        epoch_time_seconds = time.perf_counter() - epoch_time_start
+
+        all_metrics.append([epoch, train_loss, train_mae, train_rmse, val_mae, val_rmse, epoch_time_seconds, "prediction"])
         
         print(
             f"epoch={epoch:03d} "
@@ -525,14 +536,15 @@ def main():
             f"train_rmse={train_rmse:.5f} "
             f"val_mae={val_mae:.5f} "
             f"val_rmse={val_rmse:.5f} "
-            f"patience={bad_epochs}/{args.patience}"
+            f"training_time={epoch_time_seconds:.1f} "
+            f"patience={bad_epochs}/{args.patience} "
         )
         
         if bad_epochs >= args.patience:
             print(f"Early stopping; best validation MAE={best_val_mae:.5f} at epoch {best_epoch:03d}")
             break
 
-    metrics_dataframe = pd.DataFrame(all_metrics, columns=["epoch", "train_loss", "train_mae", "train_rmse", "val_mae", "val_rmse"])
+    metrics_dataframe = pd.DataFrame(all_metrics, columns=["epoch", "train_loss", "train_mae", "train_rmse", "val_mae", "val_rmse", "training_time", "training_step"])
     # print(metrics_dataframe)
 
     if best_state is None:
@@ -564,13 +576,11 @@ def main():
     print(f"Saved metrics to: {log_output_path.resolve()}")
     print(f"Saved model to: {output_path.resolve()}")
 
-    show_curve(distance_training_losses)
+    sync_cuda(device)
+    final_run_time = time.perf_counter() - run_time_start
+    print(f"Final Run time: {final_run_time:.3f} seconds")
+    show_curve(metrics_dataframe["train_loss"])
 
 if __name__ == "__main__":
     main()
    
-
-start = time.time()
-print("hello")
-end = time.time()
-print(end - start)
