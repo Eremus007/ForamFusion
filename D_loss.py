@@ -27,13 +27,10 @@ def align_sequences(seq1, seq2, alignment_type="local"):
 
 def preprocess_sequences(seq1, seq2):
     pairs = [(base1, base2) for base1, base2 in zip(seq1, seq2) if base1 in "ACGT" and base2 in "ACGT"]
-
+    
     seq1_cleaned = "".join(base1 for base1, _ in pairs)
     seq2_cleaned = "".join(base2 for _, base2 in pairs)
 
-    # print("============================", "\n")
-    # print(seq1_cleaned)
-    # print(seq2_cleaned)
     return seq1_cleaned, seq2_cleaned
 
 def calculate_transitions_and_transversions(seq1, seq2):

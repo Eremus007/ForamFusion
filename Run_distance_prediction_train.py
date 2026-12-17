@@ -245,10 +245,10 @@ def train_distance_one_epoch(model, train_loader, optimizer, device, distance_ca
 
         if modality == "dna":
             predicted_distances = model["distance"](dna_z[query_ids], dna_z[target_ids])
-            print("Selected: DNA-Only") 
+            # print("Selected: DNA-Only") 
         elif modality == "image":
             predicted_distances = model["distance"](image_z[query_ids], image_z[target_ids]) 
-            print("Selected: Image-Only")
+            # print("Selected: Image-Only")
         else:                                                                                       # In any other case, do multimodal
             predicted_distances = model["distance"](fused[query_ids], fused[target_ids]) 
 
@@ -362,7 +362,7 @@ def main():
     parser.add_argument("--bioscan-root", type=str, default="~/Datasets/bioscan/")
     parser.add_argument("--bioscan-training-split", type=str, default="train") # train, val, test
     parser.add_argument("--bioscan-validation-split", type=str, default="val") # train, val, test
-    parser.add_argument("--validation-pairs", type=int, default=10000)
+    parser.add_argument("--validation-pairs", type=int, default=20000)
 
     parser.add_argument("--output", default="distance.pt")
 
@@ -376,7 +376,7 @@ def main():
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--num-workers", type=int, default=0)
 
-    parser.add_argument("--learning-rate", type=float, default=1e-3)
+    parser.add_argument("--align-learning-rate", type=float, default=1e-3)
     parser.add_argument("--temperature", type=float, default=0.07)
     parser.add_argument("--cache-size", type=int, default=20000)
     parser.add_argument("--dna-model", default="bioscan-ml/BarcodeBERT")
@@ -390,6 +390,13 @@ def main():
 
     set_seed(args.seed)                                                                                     # Call the helper function to set the random seed. 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")                                   # Use Cuda if GPU is available, otherwise use the CPU.
+
+    if args.modality == "dna":
+        print("Selected: DNA-Only") 
+    elif args.modality == "image":
+        print("Selected: Image-Only")
+    else:                                                                                      
+        print("Selected: Multi-Modal")
 
     if args.data_source == "manifest":
         species_to_ids = make_species_to_ids(args.train_csv)
@@ -441,7 +448,7 @@ def main():
         print("Training Alignment Model...")
         alignment = model["alignment"]
         alignment_optimizer = torch.optim.AdamW(
-            (p for p in alignment.parameters() if p.requires_grad), lr=args.learning_rate)
+            (p for p in alignment.parameters() if p.requires_grad), lr=args.align_learning_rate)
 
         for epoch in range(1, args.alignment_epochs + 1):
             loss = train_alignment_one_epoch(
@@ -481,7 +488,7 @@ def main():
     print(f"Using {len(fixed_val_pairs)} fixed validation pairs")
     
     print("Training Distance Model...")
-    distance_optimizer = torch.optim.AdamW(distance_parameters, lr=args.learning_rate)
+    distance_optimizer = torch.optim.AdamW(distance_parameters, lr=args.align_learning_rate)
     target_distance_cache = DistanceCache(max_entries=args.cache_size)
 
     best_val_mae = float("inf")

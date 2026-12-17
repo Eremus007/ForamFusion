@@ -44,7 +44,7 @@ def calculate_umap_features(embedding_sets):
     return projected_sets
 
 
-def show_umap_features(embedding_sets, labels, filename):
+def show_umap_features(embedding_sets, labels, filename, title="Embedding Space (UMAP 2D Projection)"):
     projected_sets = calculate_umap_features(embedding_sets)
     plot_data = []
     for name, projected in projected_sets.items():
@@ -63,7 +63,7 @@ def show_umap_features(embedding_sets, labels, filename):
         color="label",
         symbol="modality",
         hover_data=["modality", "label"],
-        title="Embedding Space (UMAP 2D Projection)",
+        title=title,
         opacity=0.7,
     )
     fig.update_traces(marker=dict(size=5))
